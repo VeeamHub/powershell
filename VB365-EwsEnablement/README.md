@@ -1,15 +1,14 @@
 # VB365 EWS Enablement
 
-`vb365-EwsEnablement.ps1` grants a Veeam Backup for Microsoft 365 (VB365) organization's
-Exchange Online app registration access to EWS, without disturbing any other app IDs
-already allow-listed in the tenant.
+`vb365-EwsEnablement.ps1` adds the Exchange Online application used by Veeam Backup for
+Microsoft 365 (VB365) to the tenant's EWS allow list, without disturbing any other app IDs
+already on it.
 
-Microsoft 365 tenants can restrict EWS (Exchange Web Services) access to a specific list
-of application IDs (`EwsAllowedAppIDs`). If a VB365 organization's Azure AD app isn't on
-that list — or EWS is disabled tenant-wide (`EwsEnabled`) — VB365 can fail to back up or
-process Exchange Online mailboxes for that organization. This script finds the app ID
-VB365 is actually using, checks it against the current Exchange Online configuration, and
-adds it if needed.
+Microsoft 365 tenants can restrict EWS (Exchange Web Services) access to a list of
+application IDs (`EwsAllowedAppIDs`), or disable EWS tenant-wide (`EwsEnabled`). If the
+VB365 application isn't allowed, VB365 can fail to back up or process Exchange Online
+mailboxes. The script determines the application ID, checks it against the Exchange Online
+configuration and adds it if needed.
 
 > This script was created with the assistance of an AI coding tool (Claude/Anthropic).
 > Review and test it in a lab environment before relying on it in production; provided
@@ -17,45 +16,68 @@ adds it if needed.
 
 ## What it does
 
-1. Loads both required modules up front (see [Requirements](#requirements)): 
-   imports `Veeam.Archiver.PowerShell` by module manifest path, then installs
-   `ExchangeOnlineManagement` (if missing) and imports it. 
-   It is checked which PowerShell version is used and the correct selection for ExchangeOnlineManagement module version is made.
-   ExchangeOnlineManagement version 3.10+ needs PowerShell 7.6.x, for older PowerShell versions a ExchangeOnlineManagement version 3.9.x release will be used.
-   Verifies both modules actually loaded and prints a confirmation; if either failed to load, the script stops with an
-   error before doing anything else.
-2. Connects to the VB365 server (prompting for a server name if not already connected) and lists all configured organizations.
-3. Prompts you to select an organization by number.
-4. Reads that organization's Exchange Online application ID from
-   `$org.Office365ExchangeConnectionSettings.ApplicationId` and displays it.
-5. Asks for confirmation before making any changes to Exchange Online. Answering "n" exits without touching Exchange Online.
-6. Disconnects from VB365 and connects to Exchange Online (`Connect-ExchangeOnline`).
-7. Displays the tenant's current `EwsEnabled` status. If it isn't `$true`, asks whether to enable it and, if confirmed, runs `Set-OrganizationConfig -EwsEnabled $true`.
-8. Displays the tenant's current `EwsAllowedAppIDs` list.
-   - If the read comes back empty, the script does not assume the allow list is genuinely empty. It asks you to confirm that's really the case; answering "n" aborts with a warning and makes no changes, since a failed/empty read could otherwise cause the next step to silently wipe out an existing allow list.
-9. Checks whether the VB365 organization's application ID is already in that list:
-   - If it is, reports that no change is needed.
-   - If it isn't, asks for confirmation and, if confirmed, **appends** the ID to the existing list (never overwrites it) and writes the result back with
-     `Set-OrganizationConfig -EwsAllowedAppIDs`.
-   - After writing, the script doesn't just trust that the write worked: if
-     `Set-OrganizationConfig` throws, it reports the actual error instead of a false "updated" message. If the cmdlet reports no error but the application ID still isn't present when re-read, it warns that the update may not have taken effect rather than assuming success.
-10. Re-reads and displays `EwsAllowedAppIDs` again so you can verify the change.
+1. **Asks what the run is for:**
+   - **[1] Existing organization:** the organization is already added to VB365; the
+     application ID is read from VB365.
+   - **[2] New organization registration:** the organization is not in VB365 yet (e.g. a new
+     setup), so the application ID is selected from Entra ID instead.
+2. **Loads only the modules that mode needs** (see [Requirements](#requirements)), installs
+   missing ones for the current user, and stops if any fails to load. Module copies bundled
+   in the VB365 install folder are never used.
+3. **Determines the application ID:**
+   - **Mode 1:** connects to the VB365 server (asks for the server name if not connected),
+     lists the organizations and reads the selected one's
+     `Office365ExchangeConnectionSettings.ApplicationId`.
+   - **Mode 2:** connects to Microsoft Graph, optionally filters by a name or part of a name
+     (case-insensitive), and lists the matching applications to select from. The list
+     contains the tenant's app registrations plus service principals of apps registered in
+     other tenants; Microsoft first-party apps and duplicates are left out. Each entry shows
+     name, application ID, type, and created / last modified time (UTC), see
+     [Timestamps in mode 2](#timestamps-in-mode-2).
+4. **Asks for confirmation**, then connects to Exchange Online.
+5. **Checks `EwsEnabled`** and offers to set it to `$true` if it isn't.
+6. **Reads `EwsAllowedAppIDs`.** If the list comes back empty, you must confirm it is
+   genuinely empty; otherwise the script aborts, since a failed read could lead to wiping out
+   an existing list.
+7. **Adds the application ID** if it isn't in the list yet (after confirmation).
+   `Set-OrganizationConfig -EwsAllowedAppIDs` replaces the whole value, so the script appends
+   the ID to the existing list before writing it back. It then re-reads the list and reports
+   the actual result: the error if the write failed, or a warning if the ID isn't present yet.
+8. **Shows the final `EwsAllowedAppIDs`** and disconnects from Exchange Online, Microsoft
+   Graph and VB365, also when the script exits early or fails.
 
-`Set-OrganizationConfig -EwsAllowedAppIDs` replaces the entire value rather than appending to it, so the script always merges the new ID into the existing comma-separated list in-memory before writing it back — existing application IDs are never lost.
+### Timestamps in mode 2
+
+Entra ID stores no last-modified time on applications and no timestamps on service
+principals, so part of the information comes from the directory audit log:
+
+| Column        | App registration                  | Service principal                       |
+|---------------|-----------------------------------|-----------------------------------------|
+| Created       | `createdDateTime` of the app      | "Add service principal" audit event     |
+| Last modified | Latest "Update application" event | Latest "Update service principal" event |
+
+The audit log only covers its retention period (7 days for Entra ID Free, 30 days for
+P1/P2); older events show as `not in audit log`. If `AuditLog.Read.All` can't be granted or
+the log can't be read, the script continues without it and these values show as `n/a`.
 
 ## Requirements
 
 - PowerShell 7 (enforced via `#Requires -Version 7.0`)
-- The `ExchangeOnlineManagement` module (installed automatically for the current user if not already present)
-- The `Veeam.Archiver.PowerShell` module (part of the VB365 console install), imported by its module manifest (`.psd1`) path rather than by module name — this avoids a pwsh 7 issue where the Windows PowerShell compatibility/implicit-remoting layer silently drops `-Confirm:$false` on some VB365 cmdlets
-- Permissions to connect to both the VB365 server and Exchange Online (Exchange
-  administrator or equivalent role)
+- `ExchangeOnlineManagement` module (installed automatically if missing)
+- An account that can change the Exchange Online organization configuration (Exchange
+  Administrator or equivalent)
+- **Mode 1:** the VB365 console install (for `Veeam.Archiver.PowerShell.dll`) and access to
+  the VB365 server
+- **Mode 2:** `Microsoft.Graph.Applications` and `Microsoft.Graph.Reports` modules
+  (installed automatically if missing), and consent for the delegated Graph permissions
+  `Application.Read.All` and `AuditLog.Read.All`. Reading the audit log also needs a role
+  such as Reports Reader, Security Reader or Global Reader.
 
 ## Parameters
 
-| Parameter              | Default                                                                                  | Description                                    |
-|------------------------|--------------------------------------------------------------------------------------------|-------------------------------------------------|
-| `-ArchiverModulePath`  | `C:\Program Files\Veeam\Backup365\Veeam.Archiver.PowerShell\Veeam.Archiver.PowerShell.psd1` | Path to the `Veeam.Archiver.PowerShell` module manifest. Override if VB365 is installed to a non-default location. |
+| Parameter             | Default                                                          | Description |
+|-----------------------|------------------------------------------------------------------|-------------|
+| `-ArchiverModulePath` | `C:\Program Files\Veeam\Backup365\Veeam.Archiver.PowerShell.dll` | Mode 1 only. Path to the root `Veeam.Archiver.PowerShell.dll`; override if VB365 is installed elsewhere. Don't point it to the `.psd1` manifest, which loads an outdated module version (6.0). The DLL is imported by path because importing by module name in pwsh 7 drops `-Confirm:$false` on some VB365 cmdlets. |
 
 ## Usage
 
@@ -63,21 +85,25 @@ adds it if needed.
 ./vb365-EwsEnablement.ps1
 ```
 
-Run interactively; the script prompts for the VB365 server (if not already connected), the organization to process, and confirmation (y/n) before each change to Exchange Online.
+The script is interactive: it asks for the mode, then for the VB365 server and organization
+(mode 1) or an optional name filter and the application (mode 2), and for confirmation (y/n)
+before each change to Exchange Online.
 
 If VB365 is installed to a non-default path:
 
 ```powershell
-./vb365-EwsEnablement.ps1 -ArchiverModulePath 'D:\Veeam\Backup365\Veeam.Archiver.PowerShell\Veeam.Archiver.PowerShell.psd1'
+./vb365-EwsEnablement.ps1 -ArchiverModulePath 'D:\Veeam\Backup365\Veeam.Archiver.PowerShell.dll'
 ```
 
 ## Notes
 
-- The script only reads from VB365 (no VB365 configuration is changed) and disconnects from the VB365 server before connecting to Exchange Online.
-- No changes are made to Exchange Online unless you confirm each prompt.
+- VB365 and Entra ID are only read; nothing is changed there.
+- Exchange Online is only changed after you confirm each prompt.
+- In mode 2, the allow list entry doesn't depend on the VB365 registration; add the
+  organization to VB365 with the same application before or after running the script.
 
 ## Author
 
 - **Author:** David Bewernick
-- **Last Modification Date:** 2026-09-30
+- **Last Modification Date:** 2026-12-04
 - **License:** MIT
