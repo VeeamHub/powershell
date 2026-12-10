@@ -52,7 +52,7 @@ This script reads the current list per repository, appends the new server and wr
 ## Requirements
 
 - Veeam Backup & Replication 13.x (tested with 13.2)
-- PowerShell version 7.6.3 or newer
+- PowerShell version 7.0 or newer
 - Run on the VBR server (connects to `localhost` if no session exists)
 - The new gateway server is already added under *Managed Servers*
 - Repositories in **Gateway** connection mode. Repositories in Direct mode are skipped.
