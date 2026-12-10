@@ -20,6 +20,10 @@ Source repository: https://github.com/markushartmann-dev/vbr-objectstorage-gatew
 
 PowerShell script for **Veeam Backup & Replication 13.x** that adds an additional gateway server to many object storage repositories at once, without touching the existing gateway servers.
 
+> [!WARNING]
+> **Create a VBR configuration backup before you run this script with `-Apply`.**
+> See [Before you run `-Apply`](#before-you-run--apply).
+
 ## Why
 
 You deploy a new proxy and want it to act as gateway server for your object storage repositories. With 30, 50 or more repositories, editing each one in the console (*Edit > Account > Connection mode > Choose...*) gets tedious and error-prone.
@@ -158,6 +162,10 @@ The script does **not** check:
 - network access from the new gateway to all object storage endpoints (HTTPS/443)
 - certificate trust for the object storage endpoints on the new gateway
 - whether the new gateway has the same hardening/role as the existing ones
+
+> [!WARNING]
+> **Create a VBR configuration backup first.**
+> The `*_Before.csv` only restores the gateway lists. If anything else goes wrong, the configuration backup brings back the complete VBR configuration.
 
 Run it outside the backup window. The script lists running sessions before asking for confirmation.
 
