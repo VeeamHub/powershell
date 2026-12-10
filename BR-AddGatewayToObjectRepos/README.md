@@ -125,17 +125,23 @@ Gateway matrix (host names sorted, X = gateway active on repository):
 
 ## Screenshots from a production run
 
-36 S3 compatible repositories in two SOBRs, 9 existing gateways each, one new Linux gateway added. Two repositories in Direct mode were skipped. Host and repository names are blurred.
+36 S3 compatible repositories (Object First Ootbi) in two SOBRs, one Linux gateway to add. The gateway was already present on 32 repositories, so this run only touched the 2 missing ones. Two repositories in Direct mode were skipped. Host, repository and job names are blurred.
 
-The screenshots were taken with an earlier German-language build of the script. Steps, checks and output layout are the same as in the current English version.
+**Steps 1 and 2:** dry run first, then the same call with `-Apply`. Gateway validation and repository scan.
 
-**Steps 1 to 3:** gateway validation, repository scan and plan per repository
+![Gateway validation and repository scan](images/01-validate-and-scan.png)
 
-![Plan per repository](images/run-plan.png)
+**Step 3:** plan per repository with SOBR/tier, summary and gateway matrix. Only the 2 repositories without the new gateway get `ADD`.
 
-**Summary, gateway matrix and apply:** pilot repository first, then the remaining 33
+![Plan per repository and gateway matrix](images/02-plan-and-matrix.png)
 
-![Gateway matrix and apply with pilot](images/run-matrix-apply.png)
+**Step 4:** running sessions are listed, confirmation, pilot repository (9 -> 10 gateways), second confirmation for the rest.
+
+![Apply with pilot repository](images/03-apply-with-pilot.png)
+
+**Done:** result per repository, paths to result CSV, rollback command and transcript.
+
+![Result and rollback command](images/04-done.png)
 
 ## What about the SOBR?
 
