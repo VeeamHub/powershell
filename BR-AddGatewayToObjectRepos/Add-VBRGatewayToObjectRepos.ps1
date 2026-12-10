@@ -1,4 +1,3 @@
-#Requires -Version 5.1
 <#
 .SYNOPSIS
     Adds an additional gateway server to Veeam object storage repositories in bulk,
@@ -75,6 +74,9 @@
     Tested : Veeam Backup & Replication 13.2, S3 compatible repositories (Object First Ootbi)
     Use at your own risk. Always run a dry run first.
 #>
+
+#Requires -Version 7.0
+
 [CmdletBinding(DefaultParameterSetName = 'Change')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Change')]

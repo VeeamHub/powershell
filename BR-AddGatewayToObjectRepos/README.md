@@ -8,6 +8,7 @@ Source repository: https://github.com/markushartmann-dev/vbr-objectstorage-gatew
 
 ***NOTE:*** Before executing this script in a production environment, I strongly recommend you:
 
+* Create a configuration backup
 * Fully understand what the script is doing
 * Test the script in a lab environment (dry run first)
 * Execute the script on the VBR server
@@ -51,6 +52,7 @@ This script reads the current list per repository, appends the new server and wr
 ## Requirements
 
 - Veeam Backup & Replication 13.x (tested with 13.2)
+- PowerShell version 7.6.3 or newer
 - Run on the VBR server (connects to `localhost` if no session exists)
 - The new gateway server is already added under *Managed Servers*
 - Repositories in **Gateway** connection mode. Repositories in Direct mode are skipped.
