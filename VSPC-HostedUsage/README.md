@@ -1,102 +1,67 @@
-# Veeam Service Provider Console (VSPC) Hosted Usage Scripts
+# Veeam Service Provider Console (VSPC) Hosted Usage Report
 
 ## Author
 
-Chris Arceneaux (@chris_arceneaux)
+Chris Arceneaux
 
 ## Function
 
-Veeam Service Provider Console v8 includes enhanced support for hosted Veeam Backup & Replication servers. Scripts located here expand on this already amazing feature! See below for a list of scripts in this collection and their function:
+`Get-VspcHostedUsage.ps1` returns point in time usage for virtual machines protected by *hosted* Veeam Backup & Replication (VBR) servers. Usage is separated for each VSPC Company and includes **all** hypervisors [supported by VSPC](https://helpcenter.veeam.com/wn/vac/9.4/broader_hypervisor_coverage.html), not only VMware Cloud Director (VCD).
 
-* [Sync-VcdOrganizationMapping.ps1](#sync-vcdorganizationmappingps1)
-* [Set-HostedVbrJobAssignment.ps1](#set-hostedvbrjobassignmentps1)
-* [Get-VspcHostedUsage.ps1](#get-vspchostedusageps1)
+| Property | Description |
+| --- | --- |
+| `CompanyName` / `CompanyId` | VSPC Company or Service Provider |
+| `Type` | `Company` or `Provider` |
+| `ProtectedCount` | Number of protected VMs |
+| `LicensedCount` | Number of protected VMs with a restore point created in the current calendar month |
+| `StorageGB` | Total size of all restore points |
+| `Jobs` / `VMs` | VM backup jobs and protected VMs (*only included when using `-Detailed`*) |
 
-### Sync-VcdOrganizationMapping.ps1
+For usage report numbers to be accurate and holistic:
 
-This script identifies VMware Cloud Director (VCD) Organizations using the specified Veeam Backup & Replication (VBR) server and then attempts to map each Organization to a Veeam Service Provider Console (VSPC) Company. Mappings are stored in a CSV file (`VcdOrganizationMapping.csv`). Organizations that cannot be mapped will be identified in the output.
+* **All** hosted VBR servers must have a *Healthy* connection to VSPC.
+* **All** VM backup jobs on hosted VBR servers must be assigned to a VSPC Company.
 
-Four different methods of mapping are available:
+The script will provide a warning(s) if this is not the case.
 
-1. `cloud_connect`: VCD-backed Cloud Connect Tenants
-2. `name`: Identical names (VCD Organization/VSPC Company)
-3. `different_vspc`: Mapping from already existing mappings (different VSPC servers)
-4. `manual`: Manual (outside of script)
+## Assigning Jobs to Companies
 
-Any organization mapping that cannot be completed using methods 1-3 will be listed as `INCOMPLETE` and must be mapped manually using the CSV file.
+Earlier versions of this collection included `Sync-VcdOrganizationMapping.ps1` and `Set-HostedVbrJobAssignment.ps1`. Both have been removed as VSPC now provides multi-tenant job management natively:
 
-#### Known Issues
+* **VBR 13.2 or later**: Use the VSPC [Self-Service Portal](https://helpcenter.veeam.com/docs/vac/provider_admin/self_service_portal.html), where a Company's access to a hosted server is controlled by VBR roles.
+* **VBR earlier than 13.2**: Use [VCD organization mapping](https://helpcenter.veeam.com/docs/vac/provider_admin/vbr_mapping.html). Jobs that only protect a single mapped VCD Organization are assigned to the Company automatically.
+  * *VCD mapping has no effect on Companies that use the role-based access model.*
+* **Any job**: Jobs can be [manually assigned to a Company](https://helpcenter.veeam.com/docs/vac/provider_admin/assign_vbr_jobs.html).
+
+## Known Issues
 
 * *None*
 
-#### Requirements
+## Requirements
 
-* Veeam Service Provider Console v8
+* Veeam Service Provider Console v9.4
   * Portal Administrator account used to access the REST API
-* Veeam Backup & Replication v12.1
-  * Backup Administrator account used to access the REST API
-* Network connectivity
-  * The server executing the script needs to be able to access the VSPC REST API and the VBR REST API
-* PowerShell Core
-
-#### Usage
-
-Get-Help .\Sync-VcdOrganizationMapping.ps1
-
-![sample output](sample_sync.png)
-
-### Set-HostedVbrJobAssignment.ps1
-
-This script assigns hosted Veeam Backup & Replication (VBR) server backup jobs to a Veeam Service Provider Console (VSPC) Company. It first identifies VMware Cloud Director (VCD) backup jobs on the specified VBR server. Then, it ensures the job protects a single VCD Organization. Finally, it assigns the job to a VSPC Company.
-
-Any job that cannot be assigned will be listed as `ERROR` and will include a message with more information.
-
-***Please note that a CSV mapping file is required. This file can be generated using the [Sync-VcdOrganizationMapping.ps1](#sync-vcdorganizationmappingps1) script located in this collection.***
-
-#### Known Issues
-
-* A single backup job that protects workloads from *multiple VCD environments* or *multiple VCD Organizations* is not supported.
-  * FIX: Ensure that each job is protecting a single VCD environment & Organization. Veeam makes it easy to split up jobs by [moving protected workloads to a new job](https://helpcenter.veeam.com/docs/backup/vsphere/backup_moving.html?ver=120#how-moving-to-another-job-works).
-
-#### Requirements
-
-* Veeam Service Provider Console v8
-  * Portal Administrator account used to access the REST API
-* Veeam Backup & Replication v12.1
-  * Backup Administrator account used to access the REST API
-  * Specified server must be a *Hosted* server in VSPC. [See Veeam documentation for more information.](https://helpcenter.veeam.com/docs/vac/provider_admin/connect_backup_servers.html?ver=80#hosted)
-* `VcdOrganizationMapping.csv`: CSV file mapping a VCD Organization to a VSPC Company
-* Network connectivity
-  * The server executing the script needs to be able to access the VSPC REST API and the VBR REST API
-* PowerShell Core
-
-#### Usage
-
-Get-Help .\Set-HostedVbrJobAssignment.ps1
-
-![sample output](sample_assignment.png)
-
-### Get-VspcHostedUsage.ps1
-
-This script will return point in time usage for VMware Cloud Director (VCD) backup jobs. Usage is separated for each VSPC Company.
-
-For usage report numbers to be accurate and holistic, **all** hosted Veeam Backup & Replication (VBR) servers must have a *Healthy* connection to VSPC and **all** VCD backup jobs must be assigned to a VSPC Company. Script will provide a warning(s) if this is not the case.
-
-#### Known Issues
-
-* Usage for orphaned VCD backups is not captured.
-
-#### Requirements
-
-* Veeam Service Provider Console v8
-  * Portal Administrator account used to access the REST API
-* Veeam Backup & Replication v12.1
+  * REST API version used: `3.8`
+* Hosted VBR server(s) managed by VSPC. [See Veeam documentation for more information.](https://helpcenter.veeam.com/docs/vac/provider_quick_start/manage_vbr_hosted.html)
 * Network connectivity
   * The server executing the script needs to be able to access the VSPC REST API
-* PowerShell Core
+* PowerShell 7.3 or newer
 
-#### Usage
+## Usage
 
-Get-Help .\Get-VspcHostedUsage.ps1
+Get-Help .\Get-VspcHostedUsage.ps1 -Full
+
+```powershell
+.\Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -Credential (Get-Credential)
+```
+
+Sample output:
 
 ![sample output](sample_usage.png)
+
+## Upgrading from v1.0
+
+* Usage now includes every hypervisor. Previously, only VCD backup jobs were included, so **expect numbers to increase** if hosted servers protect other platforms.
+* Usage is now collected per hosted server instead of per job, so VMs that no longer belong to a backup job can also be included.
+* Workloads assigned to the Service Provider are now included as a separate entry. Use the new `Type` property to identify it.
+* VSPC v9.4 is now required. REST API v3.4, used by v1.0, is [no longer supported by Veeam](https://helpcenter.veeam.com/references/vac/9.4/rest/3.6.1/tag/SectionChangelog) as of VSPC v9.1.
