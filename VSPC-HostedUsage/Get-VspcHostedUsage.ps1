@@ -3,7 +3,11 @@
 Veeam Service Provider Console (VSPC) Hosted Usage Report
 
 .DESCRIPTION
-This script will return VSPC point in time usage for VMware Cloud Director backup jobs. Usage is separated for each VSPC Company.
+This script will return VSPC point in time usage for virtual machines protected by hosted Veeam Backup & Replication servers. All hypervisors supported by VSPC are included. Usage is separated for each VSPC Company.
+
+Workloads assigned to the Service Provider are included as a separate entry (Type: Provider). VSPC assigns workloads to the Service Provider by default and when their backup job has been deleted.
+
+VMs protected by backup servers that are not hosted (e.g. Client or Cloud Connect servers) are not included.
 
 .PARAMETER Server
 VSPC Server IP or FQDN
@@ -30,7 +34,7 @@ Flag allowing self-signed certificates (insecure)
 Get-VspcHostedUsage.ps1 returns a PowerShell Object containing all data
 
 .EXAMPLE
-Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -Username "contoso\jsmith" -Password "password"
+Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -User "contoso\jsmith" -Pass "password"
 
 Description
 -----------
@@ -44,21 +48,21 @@ Description
 PowerShell credentials object is supported
 
 .EXAMPLE
-Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -Username "contoso\jsmith" -Password "password" -Port 9999
+Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -User "contoso\jsmith" -Pass "password" -Port 9999
 
 Description
 -----------
 Connecting to a VSPC server using a non-standard API port
 
 .EXAMPLE
-Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -Username "contoso\jsmith" -Password "password" -Detailed
+Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -User "contoso\jsmith" -Pass "password" -Detailed
 
 Description
 -----------
 Include detailed usage in the output results
 
 .EXAMPLE
-Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -Username "contoso\jsmith" -Password "password" -AllowSelfSignedCerts
+Get-VspcHostedUsage.ps1 -Server "vspc.contoso.local" -User "contoso\jsmith" -Pass "password" -AllowSelfSignedCerts
 
 Description
 -----------
@@ -66,19 +70,18 @@ Connecting to a VSPC server that uses Self-Signed Certificates (insecure)
 
 .NOTES
 NAME:  Get-VspcHostedUsage.ps1
-VERSION: 1.0
+VERSION: 2.0
 AUTHOR: Chris Arceneaux
-TWITTER: @chris_arceneaux
 GITHUB: https://github.com/carceneaux
 
 .LINK
 https://arsano.ninja/
 
 .LINK
-https://helpcenter.veeam.com/docs/vac/rest/about_rest.html?ver=80
+https://helpcenter.veeam.com/references/vac/9.4/rest/3.8/tag/SectionAbout
 
 #>
-#Requires -Version 6.2
+#Requires -Version 7.3
 [CmdletBinding(DefaultParametersetName = "UsePass")]
 param(
 	[Parameter(Mandatory = $true)]
@@ -98,34 +101,24 @@ param(
 )
 
 
-Function Confirm-Value {
-	param($value)
-
-	# If value exists, return value.
-	if ($value) {
-		return $value
-	}
- else {
-		# Otherwise, return zero.
-		return 0
-	}
-}
-
 Function Get-AsyncAction {
 	param(
 		[string] $ActionId,
-		[System.Collections.Generic.Dictionary[[string], [string]]] $Headers
+		[string] $Token
 	)
 
-	# Removing x-request-id header as it's not needed
-	$Headers.Remove("x-request-id")
+	# x-request-id header is intentionally excluded as it's not needed
+	$headers = @{
+		"Authorization"    = "Bearer $Token"
+		"x-client-version" = $vspcApiVersion
+	}
 
 	# GET - /api/v3/asyncActions/{actionId} - Retrieve Async Action
-	[string] $url = $baseUrl + "/api/v3/asyncActions/" + $actionId
+	[string] $url = $baseUrl + "/api/v3/asyncActions/" + $ActionId
 	Write-Verbose "GET - $url"
 
 	:loop while ($true) {
-		$response = Invoke-RestMethod $url -Method 'GET' -Headers $headers -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts
+		$response = Invoke-RestMethod $url -Method 'GET' -Headers $headers -HttpVersion $httpVersion -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts
 		switch ($response.data.status) {
 			"running" {
 				Start-Sleep -Seconds 10
@@ -135,61 +128,20 @@ Function Get-AsyncAction {
 				break loop
 			}
 			"canceled" {
-				throw "Async Action ID (" + $actionId + ") was cancelled."
+				throw "Async Action ID (" + $ActionId + ") was cancelled."
 			}
 			"failed" {
-				throw "Async Action ID (" + $actionId + ") failed with the following error message(s): " + $response.errors.message
+				throw "Async Action ID (" + $ActionId + ") failed with the following error message(s): " + $response.errors.message
 			}
 			Default	{ throw "An unknown Async Action response was detected." }
 		}
 	}
 
 	# Action complete...obtaining result...
-	[string] $url = $baseUrl + "/api/v3/asyncActions/" + $actionId + "/result"
+	[string] $url = $baseUrl + "/api/v3/asyncActions/" + $ActionId + "/result"
 	Write-Verbose "GET - $url"
-	$response = Invoke-RestMethod $url -Method 'GET' -Headers $headers -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts
-
-	return $response
+	return Invoke-RestMethod $url -Method 'GET' -Headers $headers -HttpVersion $httpVersion -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts
 	# End Retrieve Async Action
-}
-
-Function Get-PaginatedResults {
-	param(
-		[string] $URL,
-		[System.Collections.Generic.Dictionary[[string], [string]]] $Headers,
-		[PSCustomObject] $Response
-	)
-
-	# Initializing API object
-	$results = [System.Collections.ArrayList]::new()
-	[ref] $null = $results.Add($Response.data)
-
-	# Determine page count
-	$pageTotal = [math]::ceiling($response.meta.pagingInfo.total / $response.meta.pagingInfo.count)
-	Write-Verbose "Total Pages: $pageTotal"
-
-	# Retrieving remaining results
-	$page = 0
-	while ($page -ne $pageTotal) {
-		# Setting offset variable
-		$page++
-		$offset = $page * 500  # 500 is limit
-		Write-Verbose ("GET - {0}&offset={1}" -f $URL, $offset)
-
-		# Updating x-request-id
-		$guid = (New-Guid).Guid
-		$Headers."x-request-id" = $guid
-		Write-Verbose "x-request-id: $guid"
-
-		$response = Invoke-RestMethod ("{0}&offset={1}" -f $URL, $offset) -Method 'GET' -Headers $Headers -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts -StatusCodeVariable responseCode
-		if (202 -eq $responseCode) {
-			# retrieve async action response
-			$response = Get-AsyncAction -ActionId $guid -Headers $headers
-		}
-		[ref] $null = $results.Add($response.data)
-	}
-
-	return $results
 }
 
 Function Get-VspcApiResult {
@@ -199,46 +151,49 @@ Function Get-VspcApiResult {
 		[string] $Type
 	)
 
+	$limit = 500  # maximum page size supported by the API
+	$offset = 0
+	$separator = $URL.Contains("?") ? "&" : "?"
+
 	try {
-		# Initializing API object
-		$result = [System.Collections.ArrayList]::new()
+		do {
+			# Setting headers - each request requires a unique x-request-id
+			$guid = (New-Guid).Guid
+			$headers = @{
+				"Authorization"    = "Bearer $Token"
+				"x-request-id"     = $guid
+				"x-client-version" = $vspcApiVersion  # API versioning used for backwards compatibility
+			}
 
-		# Setting headers
-		$headers = New-Object "System.Collections.Generic.Dictionary[[string],[string]]"
-		$headers.Add("Authorization", "Bearer $Token")
-		$guid = (New-Guid).Guid
-		$headers.Add("x-request-id", $guid)
-		$headers.Add("x-client-version", $vspcApiVersion)  # API versioning using for backwards compatibility
+			# Making API call
+			[string] $pageUrl = "{0}{1}limit={2}&offset={3}" -f $URL, $separator, $limit, $offset
+			Write-Verbose "GET - $pageUrl"
+			Write-Verbose "x-request-id: $guid"
+			$response = Invoke-RestMethod $pageUrl -Method 'GET' -Headers $headers -HttpVersion $httpVersion -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts -StatusCodeVariable responseCode
+			if (202 -eq $responseCode) {
+				# retrieve async action response
+				$response = Get-AsyncAction -ActionId $guid -Token $Token
+			}
 
-		# Making API call
-		Write-Verbose "GET - $URL"
-		Write-Verbose "x-request-id: $guid"
-		$response = Invoke-RestMethod $URL -Method 'GET' -Headers $headers -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts -StatusCodeVariable responseCode
-		if ($null -eq $response) { return $null }  # return empty response
-		if (202 -eq $responseCode) {
-			# retrieve async action response
-			$response = Get-AsyncAction -ActionId $guid -Headers $headers
-		}
+			# Sending individual resources (not pages) to the pipeline
+			$page = @($response.data | Where-Object { $null -ne $_ })
+			$page
 
-		# Is there more than 1 page of results?
-		if ($response.meta.pagingInfo.count -lt $response.meta.pagingInfo.total) {
-			$result = Get-PaginatedResults -URL $URL -Response $response -Headers $headers
-		}
-		else {
-			[ref] $null = $result.Add($response.data)
-		}
-
-		return $result
+			$offset += $page.Count
+			# Paging information might not be present. If so, a full page means there could be more results.
+			$total = $response.meta.pagingInfo.total
+			$more = ($null -ne $total) ? ($offset -lt $total) : ($page.Count -eq $limit)
+		} while ($more -and $page.Count -gt 0)
 	}
 	catch {
-		Write-Error "ERROR: Retrieving $Type Failed!"
+		Write-Error "ERROR: Retrieving $Type Failed!" -ErrorAction Continue
 		throw
 	}
 }
 
 # Processing credentials
 if ($Credential) {
-	$User = $Credential.GetNetworkCredential().Username
+	$User = $Credential.UserName  # includes domain, if specified
 	$Pass = $Credential.GetNetworkCredential().Password
 }
 else {
@@ -250,8 +205,9 @@ else {
 
 # Initializing global variables
 [string] $baseUrl = "https://" + $Server + ":" + $Port
-[string] $vspcApiVersion = "3.4"
-[datetime] $date = Get-Date -Day 1 -Hour 0 -Minute 0 -Second 0
+[string] $vspcApiVersion = "3.8"
+[version] $httpVersion = "2.0"  # some VSPC servers reject HTTP/1.1 (PowerShell default). Falls back to HTTP/1.1 if HTTP/2 is unavailable.
+[datetime] $date = (Get-Date -Day 1).Date  # start of the current calendar month
 $usage = [System.Collections.ArrayList]::new()
 
 # Logging into VSPC API
@@ -260,9 +216,13 @@ Write-Verbose "POST - $url"
 $headers = New-Object "System.Collections.Generic.Dictionary[[string],[string]]"
 $headers.Add("Content-Type", "application/x-www-form-urlencoded")
 $headers.Add("x-client-version", $vspcApiVersion)  # API versioning using for backwards compatibility
-$body = "grant_type=password&username=$User&password=$Pass"
+$body = @{  # values are URL-encoded by Invoke-RestMethod
+	grant_type = "password"
+	username   = $User
+	password   = $Pass
+}
 try {
-	$response = Invoke-RestMethod $url -Method 'POST' -Headers $headers -Body $body -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts
+	$response = Invoke-RestMethod $url -Method 'POST' -Headers $headers -Body $body -HttpVersion $httpVersion -ErrorAction Stop -SkipCertificateCheck:$AllowSelfSignedCerts
 	[string] $token = $response.access_token
 }
 catch {
@@ -270,49 +230,38 @@ catch {
 	throw
 }
 
+# Retrieve hosted VBR servers
+[string] $url = $baseUrl + "/api/v3/infrastructure/backupServers?filter=[{'property':'backupServerRoleType','operation':'equals','value':'Hosted'}]"
+$hostedServers = @(Get-VspcApiResult -URL $url -Type "Hosted VBR Servers" -Token $token)
+if (-not $hostedServers) {
+	Write-Warning "No hosted Veeam Backup & Replication servers were found."
+}
+
 ### Checking for active alarms that could cause incorrect numbers on the report
 
 # Retrieving unique alarm IDs for the following built-in VSPC Alarms...
 # Alarm 17: Veeam Service Provider Console lost connection to the managed Veeam Backup & Replication server.
 [string] $url = $baseUrl + "/api/v3/alarms/templates?filter=[{'property':'internalId','operation':'equals','value':17}]"
-$alarmUids = Get-VspcApiResult -URL $url -Type "Alarm IDs" -Token $token
+$alarmUids = @(Get-VspcApiResult -URL $url -Type "Alarm IDs" -Token $token)
 
 # Retrieving active alarms for the specified ID
-[string] $url = $baseUrl + "/api/v3/alarms/active?filter=[{'property':'alarmTemplateUid','operation':'equals','value':'$($alarmUids[0].instanceUid)'}]&limit=500"
-$alarm17 = Get-VspcApiResult -URL $url -Type "Active Alarms $($alarmUids[0].instanceUid)" -Token $token
+$alarm17 = @()
+if ($alarmUids) {
+	[string] $url = $baseUrl + "/api/v3/alarms/active?filter=[{'property':'alarmTemplateUid','operation':'equals','value':'$($alarmUids[0].instanceUid)'}]"
+	$alarm17 = @(Get-VspcApiResult -URL $url -Type "Active Alarms $($alarmUids[0].instanceUid)" -Token $token)
+}
 
-if ($alarm17) {
-	# Retrieve hosted VBR servers
-	[string] $url = $baseUrl + "/api/v3/infrastructure/backupServers?filter=[{'property':'backupServerRoleType','operation':'equals','value':'Hosted'}]&limit=500"
-	$servers = Get-VspcApiResult -URL $url -Type "Hosted VBR Servers" -Token $token
+# Filtering out resolved alarms and servers that aren't hosted
+$alarmObjectUids = @($alarm17 | Where-Object { "Resolved" -ne $_.lastActivation.status } | ForEach-Object { $_.object.objectUid })
+$disconnected = @($hostedServers | Where-Object { $_.instanceUid -in $alarmObjectUids })
 
-	$alarms = [System.Collections.ArrayList]::new()
-	foreach ($event in $alarm17) {
-		# Is alarm resolved?
-		if ("Resolved" -eq $event.lastActivation.status) {
-			# Skip to next alarm event in loop
-			Continue
+# Display warning if alarms found
+if ($disconnected) {
+	Write-Warning "`nActive alarms are present that will cause usage report numbers to be inaccurate.`nPlease resolve these alarms and re-run this script to ensure accurate numbers.`nVeeam Service Provider Console lost connection to the following managed Veeam Backup & Replication server(s):`n$(
+		$disconnected | ForEach-Object {
+			"`n- $($_.name) ($($_.instanceUid))"
 		}
-		
-		# Checking to see if server is hosted.
-		# - As this script is retrieving usage hosted VBR servers, we don't care about the rest.
-		[PSCustomObject]$server = $servers | Where-Object { $_.instanceUid -eq $event.object.objectUid }
-		if ($server) {
-			[ref] $null = $alarms.Add($server)
-		}
-		Clear-Variable -Name server
-	}
-
-	# Display warning if alarms found
-	if ($alarms) {
-		Write-Warning "`nActive alarms are present that will cause usage report numbers to be inaccurate.`nPlease resolve these alarms and re-run this script to ensure accurate numbers.`nVeeam Service Provider Console lost connection to the following managed Veeam Backup & Replication server(s):`n$(
-			$alarms | ForEach-Object {
-				"`n- $($_.name) ($($_.instanceUid))"
-			}
-		)"
-	}
-
-	Clear-Variable -Name servers, alarms
+	)"
 }
 
 ### End - Checking for active alarms
@@ -321,82 +270,85 @@ if ($alarm17) {
 
 # Retrieve Service Provider
 [string] $url = $baseUrl + "/api/v3/organizations?filter=[{'property':'type','operation':'equals','value':'Provider'}]"
-$provider = Get-VspcApiResult -URL $url -Type "Service Provider Organization" -Token $token
+$provider = @(Get-VspcApiResult -URL $url -Type "Service Provider Organization" -Token $token)
 
 # Retrieve Companies
-[string] $url = $baseUrl + "/api/v3/organizations/companies?expand=Organization&limit=500"
-$companies = Get-VspcApiResult -URL $url -Type "Companies" -Token $token
+[string] $url = $baseUrl + "/api/v3/organizations/companies"
+$companies = @(Get-VspcApiResult -URL $url -Type "Companies" -Token $token)
 
-# Retrieve VCD backup jobs
-[string] $url = $baseUrl + "/api/v3/infrastructure/backupServers/jobs/backupVmJobs?expand=BackupServerJob&filter=[{'property':'subtype','operation':'equals','collation':'ignorecase','value':'vcd'}]&limit=500"
-$jobs = Get-VspcApiResult -URL $url -Type "VCD Backup Jobs" -Token $token
+# Organizations included in the report
+$organizations = @(
+	$provider | Select-Object name, instanceUid, @{ Name = "type"; Expression = { "Provider" } }
+	$companies | Select-Object name, instanceUid, @{ Name = "type"; Expression = { "Company" } }
+)
 
-# Loop through each job
-$vms = [System.Collections.ArrayList]::new()
-foreach ($job in $jobs) {
+# Retrieve VM backup jobs (all hypervisors) located on hosted VBR servers
+[string] $url = $baseUrl + "/api/v3/infrastructure/backupServers/jobs/backupVmJobs?expand=BackupServerJob"
+$jobs = @(Get-VspcApiResult -URL $url -Type "VM Backup Jobs" -Token $token | Where-Object {
+		$_._embedded.backupServerJob.backupServerUid -in $hostedServers.instanceUid
+	})
 
-	# Retrieve VMs protected by job
-	[string] $url = $baseUrl + "/api/v3/protectedWorkloads/virtualMachines?filter=[{'property':'jobUid','operation':'equals','collation':'ignorecase','value':'$($job.instanceUid)'}]&limit=500"
-	$response = Get-VspcApiResult -URL $url -Type "VMs" -Token $token
-	$response | ForEach-Object {
-		[ref] $null = $vms.Add($_)
-	}
-	Clear-Variable -Name response
-}
+# Retrieve VMs protected by hosted VBR servers
+# - Retrieved by server instead of by job as a VM only references the job that created its latest restore point.
+$vms = @(foreach ($hostedServer in $hostedServers) {
+		[string] $url = $baseUrl + "/api/v3/protectedWorkloads/virtualMachines?filter=[{'property':'backupServerUid','operation':'equals','value':'$($hostedServer.instanceUid)'}]"
+		Get-VspcApiResult -URL $url -Type "VMs" -Token $token
+	})
 
 ### End - Retrieving usage numbers
 
-### Calculating per-Company usage
+### Calculating per-Organization usage
 
-# Are there still unassigned VCD backup jobs?
-$filteredJobs = $jobs | Where-Object { $_._embedded.backupServerJob.mappedOrganizationUid -eq $provider.instanceUid }
-if ($filteredJobs) {
-	Write-Warning "`nThe following VCD backup job(s) are still unassigned. This will cause usage report numbers to be inaccurate. Please ensure all VCD Organizations are mapped to a VSPC Company in the 'VcdOrganizationMapping.csv' CSV file:`n$($filteredJobs | ForEach-Object {"`n- $($_._embedded.backupServerJob.name) ($($_.instanceUid))"})"
+# Are there VM backup jobs not assigned to a Company?
+$unassignedJobs = @($jobs | Where-Object { $_._embedded.backupServerJob.mappedOrganizationUid -notin $companies.instanceUid })
+if ($unassignedJobs) {
+	Write-Warning "`nThe following hosted VM backup job(s) are not assigned to a VSPC Company. Workloads assigned to the Service Provider are reported under the Service Provider. If a job belongs to a Company, please assign it in Veeam Service Provider Console:`n$($unassignedJobs | ForEach-Object {"`n- $($_._embedded.backupServerJob.name) ($($_.instanceUid))"})"
 }
 
-# Loop through each company
-foreach ($company in $companies) {
-	Write-Verbose "Retrieving usage for $($company.Name) ($($company.instanceUid))"
+# Are there protected VMs not assigned to a Company?
+$providerVms = @($vms | Where-Object { $_.organizationUid -in $provider.instanceUid })
+if ($providerVms) {
+	Write-Warning "$($providerVms.Count) protected VM(s) on hosted servers do not belong to a VSPC Company and are reported under the Service Provider."
+}
 
-	# Filtering usage to the specified Company Id
-	$filteredJobs = $jobs | Where-Object { $_._embedded.backupServerJob.mappedOrganizationUid -eq $company.instanceUid }
-	$filteredVms = $vms | Where-Object { $_.organizationUid -eq $company.instanceUid }
+# Are there protected VMs that don't belong to the Service Provider or a Company?
+$unknownVms = @($vms | Where-Object { $_.organizationUid -notin $organizations.instanceUid })
+if ($unknownVms) {
+	Write-Warning "$($unknownVms.Count) protected VM(s) on hosted servers do not belong to the Service Provider or a VSPC Company and are not included in this report."
+}
+
+# Loop through each organization (Service Provider & Companies)
+foreach ($organization in $organizations) {
+	Write-Verbose "Retrieving usage for $($organization.name) ($($organization.instanceUid))"
+
+	# Filtering usage to the specified Organization Id
+	$filteredJobs = @($jobs | Where-Object { $_._embedded.backupServerJob.mappedOrganizationUid -eq $organization.instanceUid })
+	$filteredVms = @($vms | Where-Object { $_.organizationUid -eq $organization.instanceUid })
 
 	# Calculating licensed workloads
-	$licensedVms = $filteredVms | Where-Object { $_.latestRestorePointDate -gt $date }
+	$licensedVms = @($filteredVms | Where-Object { $_.latestRestorePointDate -and ([datetime]$_.latestRestorePointDate).ToLocalTime() -ge $date })
 
 	# Calculating storage
 	$storage = $filteredVms | Measure-Object totalRestorePointSize -Sum
 
 	# Generating usage object
+	$object = [ordered] @{
+		CompanyName    = $organization.name
+		CompanyId      = $organization.instanceUid
+		# Provider = Service Provider, Company = VSPC Company
+		Type           = $organization.type
+		# Protected is number of unique VMs protected in backups
+		ProtectedCount = $filteredVms.Count
+		# Licensed is number of unique VMs protected within the current calendar month
+		LicensedCount  = $licensedVms.Count
+		StorageGB      = [math]::round($storage.Sum / 1Gb, 2) #convert bytes to GB
+	}
 	if ($Detailed) {
-		$object = [PSCustomObject] @{
-			CompanyName    = $company.name
-			CompanyId      = $company.instanceUid
-			# Protected is number of unique VMs protected in backups
-			ProtectedCount = Confirm-Value -Value $filteredVms.count
-			# Licensed is number of unique VMs protected within the current calendar month
-			LicensedCount  = Confirm-Value -Value $licensedVms.count
-			StorageGB      = [math]::round($storage.Sum / 1Gb, 2) #convert bytes to GB
-			Jobs           = $filteredJobs
-			VMs            = $filteredVms
-		}
-		[ref] $null = $usage.Add($object)
+		$object.Jobs = $filteredJobs
+		$object.VMs = $filteredVms
 	}
- else {
-		$object = [PSCustomObject] @{
-			CompanyName    = $company.name
-			CompanyId      = $company.instanceUid
-			# Protected is number of unique VMs protected in backups
-			ProtectedCount = Confirm-Value -Value $filteredVms.count
-			# Licensed is number of unique VMs protected within the current calendar month
-			LicensedCount  = Confirm-Value -Value $licensedVms.count
-			StorageGB      = [math]::round($storage.Sum / 1Gb, 2) #convert bytes to GB
-		}
-		[ref] $null = $usage.Add($object)
-	}
-	Clear-Variable -Name filteredJobs, filteredVms, licensedVms, object
+	[ref] $null = $usage.Add([PSCustomObject] $object)
 }
-### End - Calculating per-Company usage
+### End - Calculating per-Organization usage
 
 return $usage
